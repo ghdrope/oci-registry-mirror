@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/ghdrope/oci-registry-mirror/internal/config"
 	"github.com/ghdrope/oci-registry-mirror/internal/mirror"
@@ -29,7 +28,6 @@ func runMirror(ctx context.Context, configPath string, dryRun bool) error {
 	if err != nil {
 		return err
 	}
-	credentials := fmt.Sprintf("%s:%s", registryUsername, registryPassword)
 
 	cfg, err := config.Load(configPath)
 	if err != nil {
@@ -37,10 +35,13 @@ func runMirror(ctx context.Context, configPath string, dryRun bool) error {
 	}
 	logger.Info("configuration loaded successfully", zap.Int("images", len(cfg.Images)))
 
-	summary, err := mirror.Run(ctx, logger, cfg.Images, credentials, dryRun)
+	authFile, removeAuthFile, err := mirror.WriteAuthFile(registryUsername, registryPassword, cfg.Images)
 	if err != nil {
 		return err
 	}
+	defer removeAuthFile()
+
+	summary, err := mirror.Run(ctx, logger, cfg.Images, mirror.Options{AuthFile: authFile, DryRun: dryRun})
 
 	// In dry-run mode "mirrored" counts the images that would be copied.
 	logger.Info("Mirror process completed",
@@ -48,9 +49,10 @@ func runMirror(ctx context.Context, configPath string, dryRun bool) error {
 		zap.Int("total", summary.Total),
 		zap.Int("skipped", summary.Skipped),
 		zap.Int("mirrored", summary.Mirrored),
+		zap.Int("blocked", len(summary.Blocked)),
 	)
 
-	return nil
+	return err
 }
 
 // runScan loads the images file and scans the source images for HIGH and
