@@ -3,6 +3,8 @@ github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc h1:U9qPSI2PIWSS1
 github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/ghdrope/go-version v0.0.6 h1:l3eOLnfUW0vL0fmMeMOgpUHIW5FvvMzLGdguwnPNdzg=
 github.com/ghdrope/go-version v0.0.6/go.mod h1:q4VwwnDrM52I6T7ihGOoYor5DP1CB5seR052I3ETRK8=
+github.com/ghdrope/go-version v0.0.7 h1:451mJHBC4GznClw8vt3eBwgCAILWHm2RFCYOPgfOPdI=
+github.com/ghdrope/go-version v0.0.7/go.mod h1:q4VwwnDrM52I6T7ihGOoYor5DP1CB5seR052I3ETRK8=
 github.com/google/go-cmp v0.5.9 h1:O2Tfq5qg4qc4AmwVlvv0oLiVAGB7enBSJ2x2DqQFi38=
 github.com/google/go-cmp v0.5.9/go.mod h1:17dUlkBOakJ0+DkrSSNjCkIjxS6bF9zb3elmeNGIjoY=
 github.com/inconshreveable/mousetrap v1.1.0 h1:wN+x4NVGpMsO7ErUn/mUI3vEoE6Jt13X2s0bqwp9tc8=
@@ -32,5 +34,7 @@ gopkg.in/yaml.v3 v3.0.1 h1:fxVm/GzAzEWqLHuvctI91KS9hhNmmWOoWu0XTYJS7CA=
 gopkg.in/yaml.v3 v3.0.1/go.mod h1:K4uyk7z7BCEPqu6E+C64Yfv1cQ7kz7rIZviUmN+EgEM=
 k8s.io/sample-controller v0.37.2 h1:chPd/KyfpjGYcI4ZEss//yJ09YHuRyMT2TK01I3wtD4=
 k8s.io/sample-controller v0.37.2/go.mod h1:V0iqE9l3sosmbx7AglnwKRwC6JFBqL69g4+tQWl8mho=
+k8s.io/sample-controller v0.37.3 h1:iP41iJRzI00gmAdiKlMfHVc9DIMimh9GbSSupCl8D4A=
+k8s.io/sample-controller v0.37.3/go.mod h1:fqZ9vEv4UoRyUB+6QQMXyMpZTqJs2wPXs1kNeZHMGls=
 sigs.k8s.io/yaml v1.6.0 h1:G8fkbMSAFqgEFgh4b1wmtzDnioxFCUgTZhlbj5P9QYs=
 sigs.k8s.io/yaml v1.6.0/go.mod h1:796bPqUfzR/0jLAl6XjHl3Ck7MiyVv8dbTdyT3/pMf4=
