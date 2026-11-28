@@ -6,7 +6,7 @@ import (
 
 	"github.com/ghdrope/oci-registry-mirror/internal/config"
 	"github.com/ghdrope/oci-registry-mirror/internal/mirror"
-	securityscanner "github.com/ghdrope/oci-registry-mirror/internal/securityScanner"
+	"github.com/ghdrope/oci-registry-mirror/internal/securityscanner"
 	"github.com/ghdrope/oci-registry-mirror/pkg/env"
 	"go.uber.org/zap"
 )
