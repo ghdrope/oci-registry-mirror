@@ -1,23 +1,8 @@
-/*
-Copyright 2026 Pedro Cozinheiro.
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
-*/
-
 package mirror
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -32,9 +17,10 @@ import (
 )
 
 // fakeSkopeo makes execCommand run TestHelperProcess instead of skopeo, which
-// exits with exitCode and writes stderr. The skopeo arguments are stored in
-// *gotArgs. exitCode "OS_ERR" simulates a binary that can't be started.
-func fakeSkopeo(t *testing.T, exitCode, stderr string, gotArgs *[]string) {
+// writes stdout and stderr and exits with exitCode. The skopeo arguments are
+// stored in *gotArgs. exitCode "OS_ERR" simulates a binary that can't be
+// started.
+func fakeSkopeo(t *testing.T, exitCode, stdout, stderr string, gotArgs *[]string) {
 	t.Helper()
 	oldExec := execCommand
 	t.Cleanup(func() { execCommand = oldExec })
@@ -57,13 +43,15 @@ func fakeSkopeo(t *testing.T, exitCode, stderr string, gotArgs *[]string) {
 		cmd.Env = append(os.Environ(),
 			"WANT_HELPER_PROCESS=1",
 			"SIMULATED_EXIT_CODE="+exitCode,
+			"SIMULATED_STDOUT="+stdout,
 			"SIMULATED_STDERR="+stderr,
 		)
 		return cmd
 	}
 }
 
-// TestImageExists verifies the behavior of ImageExists depending on Skopeo returns.
+// TestImageExists verifies the behavior of ImageExists depending on Skopeo
+// returns, and that the credentials are passed as a file, never inline.
 func TestImageExists(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -113,9 +101,9 @@ func TestImageExists(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var args []string
-			fakeSkopeo(t, tt.exitCode, tt.stderr, &args)
+			fakeSkopeo(t, tt.exitCode, "", tt.stderr, &args)
 
-			exists, err := ImageExists(context.Background(), "docker://harbor/ubuntu:22.04", "user:pass")
+			exists, err := ImageExists(context.Background(), "docker://harbor/ubuntu:22.04", "/tmp/auth.json")
 
 			if tt.expectError != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.expectError) {
@@ -130,7 +118,7 @@ func TestImageExists(t *testing.T) {
 				t.Errorf("unexpected exists outcome: got %v, want %v", exists, tt.expectExists)
 			}
 
-			want := []string{"inspect", "--raw", "--retry-times", retryTimes, "--creds", "user:pass", "docker://harbor/ubuntu:22.04"}
+			want := []string{"inspect", "--raw", "--retry-times", retryTimes, "--authfile", "/tmp/auth.json", "docker://harbor/ubuntu:22.04"}
 			if !reflect.DeepEqual(args, want) {
 				t.Errorf("skopeo args = %v; want %v", args, want)
 			}
@@ -138,8 +126,41 @@ func TestImageExists(t *testing.T) {
 	}
 }
 
-// TestCopyImage verifies the wrapper handling of Skopeo copies, and that
-// every platform of multi-arch images is copied.
+// TestSourceDigest verifies the digest is the sha256 of the raw manifest,
+// which is how registries compute it.
+func TestSourceDigest(t *testing.T) {
+	t.Run("digest of the manifest", func(t *testing.T) {
+		manifest := `{"schemaVersion":2}`
+		var args []string
+		fakeSkopeo(t, "0", manifest, "", &args)
+
+		got, err := SourceDigest(context.Background(), "docker://docker.io/library/golang:1.27")
+		if err != nil {
+			t.Fatalf("SourceDigest() error: %v", err)
+		}
+		// The helper process writes stdout with a trailing newline.
+		if want := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(manifest+"\n"))); got != want {
+			t.Errorf("SourceDigest() = %q; want %q", got, want)
+		}
+		want := []string{"inspect", "--raw", "--retry-times", retryTimes, "docker://docker.io/library/golang:1.27"}
+		if !reflect.DeepEqual(args, want) {
+			t.Errorf("skopeo args = %v; want %v (no destination credentials)", args, want)
+		}
+	})
+
+	t.Run("missing source tag", func(t *testing.T) {
+		fakeSkopeo(t, "1", "", "manifest unknown", nil)
+
+		_, err := SourceDigest(context.Background(), "docker://docker.io/library/golang:0.0")
+		if err == nil || !strings.Contains(err.Error(), "not found in the source registry") {
+			t.Fatalf("SourceDigest() error = %v; want a not found error", err)
+		}
+	})
+}
+
+// TestCopyImage verifies the wrapper handling of Skopeo copies, that every
+// platform of multi-arch images is copied, and that the credentials are
+// passed as a file.
 func TestCopyImage(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -153,15 +174,15 @@ func TestCopyImage(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var args []string
-			fakeSkopeo(t, tt.exitCode, "", &args)
+			fakeSkopeo(t, tt.exitCode, "", "", &args)
 
-			err := CopyImage(context.Background(), "docker://src:tag", "docker://dst:tag", "user:pass")
+			err := CopyImage(context.Background(), "docker://src@sha256:abc", "docker://dst:tag", "/tmp/auth.json")
 
 			if (err != nil) != tt.expectError {
 				t.Fatalf("CopyImage() error = %v; want error %v", err, tt.expectError)
 			}
 
-			want := []string{"copy", "--all", "--retry-times", retryTimes, "--dest-creds", "user:pass", "docker://src:tag", "docker://dst:tag"}
+			want := []string{"copy", "--all", "--retry-times", retryTimes, "--dest-authfile", "/tmp/auth.json", "docker://src@sha256:abc", "docker://dst:tag"}
 			if !reflect.DeepEqual(args, want) {
 				t.Errorf("skopeo args = %v; want %v", args, want)
 			}
@@ -169,32 +190,48 @@ func TestCopyImage(t *testing.T) {
 	}
 }
 
-// fakeRegistry replaces the skopeo calls used by Run. existing lists the
-// destination references already present; copies records every copy as
-// "source -> destination".
+// fakeRegistry replaces the registry and scanner calls used by Run.
+// existing lists the destination references already present; vulnerable
+// the pinned sources Trivy flags. copies records every copy as
+// "source -> destination", scanned every scanned reference.
 type fakeRegistry struct {
 	existing   map[string]bool
+	vulnerable map[string]bool
 	inspectErr error
+	digestErr  error
+	scanErr    error
 	copyErr    error
 	copies     []string
 	inspected  []string
+	scanned    []string
 }
+
+const authFile = "/tmp/auth.json"
 
 func (f *fakeRegistry) install(t *testing.T) {
 	t.Helper()
-	oldExists, oldCopy := imageExists, copyImage
-	t.Cleanup(func() { imageExists, copyImage = oldExists, oldCopy })
+	oldExists, oldDigest, oldCopy, oldScan := imageExists, sourceDigest, copyImage, scanImage
+	t.Cleanup(func() { imageExists, sourceDigest, copyImage, scanImage = oldExists, oldDigest, oldCopy, oldScan })
 
-	imageExists = func(_ context.Context, image, creds string) (bool, error) {
-		if creds != "user:pass" {
-			t.Errorf("imageExists creds = %q; want user:pass", creds)
+	imageExists = func(_ context.Context, image, auth string) (bool, error) {
+		if auth != authFile {
+			t.Errorf("imageExists auth file = %q; want %q", auth, authFile)
 		}
 		f.inspected = append(f.inspected, image)
 		return f.existing[image], f.inspectErr
 	}
-	copyImage = func(_ context.Context, source, destination, creds string) error {
-		if creds != "user:pass" {
-			t.Errorf("copyImage creds = %q; want user:pass", creds)
+	// Every source resolves to "sha256:<tag>", so tests can tell them apart.
+	sourceDigest = func(_ context.Context, image string) (string, error) {
+		_, tag, _ := strings.Cut(strings.TrimPrefix(image, "docker://docker.io/library/"), ":")
+		return "sha256:" + tag, f.digestErr
+	}
+	scanImage = func(_ context.Context, image string) (bool, error) {
+		f.scanned = append(f.scanned, image)
+		return f.vulnerable[image], f.scanErr
+	}
+	copyImage = func(_ context.Context, source, destination, auth string) error {
+		if auth != authFile {
+			t.Errorf("copyImage auth file = %q; want %q", auth, authFile)
 		}
 		f.copies = append(f.copies, source+" -> "+destination)
 		return f.copyErr
@@ -206,26 +243,66 @@ var (
 	alpine = config.ImageEntry{Name: "alpine", Source: "docker.io/library/alpine", Destination: "registry/alpine", Tag: "3.22"}
 )
 
-// TestRunMirrorsMissingImages verifies missing images are copied to
-// "latest" first and to their own tag last, and present images are skipped.
+func run(ctx context.Context, images []config.ImageEntry, dryRun bool) (Summary, error) {
+	return Run(ctx, zap.NewNop(), images, Options{AuthFile: authFile, DryRun: dryRun})
+}
+
+// TestRunMirrorsMissingImages verifies missing images are scanned and copied
+// by digest, to "latest" first and to their own tag last, and present images
+// are skipped without being scanned.
 func TestRunMirrorsMissingImages(t *testing.T) {
 	reg := &fakeRegistry{existing: map[string]bool{"docker://registry/alpine:3.22": true}}
 	reg.install(t)
 
-	summary, err := Run(context.Background(), zap.NewNop(), []config.ImageEntry{golang, alpine}, "user:pass", false)
+	summary, err := run(context.Background(), []config.ImageEntry{golang, alpine}, false)
 	if err != nil {
 		t.Fatalf("Run() error: %v", err)
 	}
 
 	wantCopies := []string{
-		"docker://docker.io/library/golang:1.27 -> docker://registry/golang:latest",
-		"docker://docker.io/library/golang:1.27 -> docker://registry/golang:1.27",
+		"docker://docker.io/library/golang@sha256:1.27 -> docker://registry/golang:latest",
+		"docker://docker.io/library/golang@sha256:1.27 -> docker://registry/golang:1.27",
 	}
 	if !reflect.DeepEqual(reg.copies, wantCopies) {
 		t.Errorf("copies = %v; want %v", reg.copies, wantCopies)
 	}
-	if want := (Summary{Total: 2, Skipped: 1, Mirrored: 1}); summary != want {
+	if want := []string{"docker.io/library/golang@sha256:1.27"}; !reflect.DeepEqual(reg.scanned, want) {
+		t.Errorf("scanned = %v; want %v (the pinned digest, skipped images not scanned)", reg.scanned, want)
+	}
+	if want := (Summary{Total: 2, Skipped: 1, Mirrored: 1}); !reflect.DeepEqual(summary, want) {
 		t.Errorf("summary = %+v; want %+v", summary, want)
+	}
+}
+
+// TestRunBlocksVulnerableImages verifies a vulnerable image is not copied,
+// the other images still are, and the run fails at the end. With
+// ignore-severities the image is copied anyway.
+func TestRunBlocksVulnerableImages(t *testing.T) {
+	reg := &fakeRegistry{vulnerable: map[string]bool{
+		"docker.io/library/golang@sha256:1.27": true,
+		"docker.io/library/alpine@sha256:3.22": true,
+	}}
+	reg.install(t)
+	ignored := alpine
+	ignored.IgnoreSeverities = true
+
+	summary, err := run(context.Background(), []config.ImageEntry{golang, ignored}, false)
+	if err == nil || !strings.Contains(err.Error(), "docker.io/library/golang:1.27") {
+		t.Fatalf("Run() error = %v; want the blocked image listed", err)
+	}
+
+	wantCopies := []string{
+		"docker://docker.io/library/alpine@sha256:3.22 -> docker://registry/alpine:latest",
+		"docker://docker.io/library/alpine@sha256:3.22 -> docker://registry/alpine:3.22",
+	}
+	if !reflect.DeepEqual(reg.copies, wantCopies) {
+		t.Errorf("copies = %v; want %v", reg.copies, wantCopies)
+	}
+	if want := []string{"docker.io/library/golang:1.27"}; !reflect.DeepEqual(summary.Blocked, want) {
+		t.Errorf("blocked = %v; want %v", summary.Blocked, want)
+	}
+	if summary.Mirrored != 1 {
+		t.Errorf("summary = %+v; want 1 mirrored", summary)
 	}
 }
 
@@ -236,7 +313,7 @@ func TestRunLatestTagIsAlwaysRefreshed(t *testing.T) {
 	reg.install(t)
 	nginx := config.ImageEntry{Name: "nginx", Source: "docker.io/library/nginx", Destination: "registry/nginx", Tag: "latest"}
 
-	summary, err := Run(context.Background(), zap.NewNop(), []config.ImageEntry{nginx}, "user:pass", false)
+	summary, err := run(context.Background(), []config.ImageEntry{nginx}, false)
 	if err != nil {
 		t.Fatalf("Run() error: %v", err)
 	}
@@ -244,7 +321,7 @@ func TestRunLatestTagIsAlwaysRefreshed(t *testing.T) {
 	if len(reg.inspected) != 0 {
 		t.Errorf("inspected = %v; an image tagged latest must not be skipped", reg.inspected)
 	}
-	want := []string{"docker://docker.io/library/nginx:latest -> docker://registry/nginx:latest"}
+	want := []string{"docker://docker.io/library/nginx@sha256:latest -> docker://registry/nginx:latest"}
 	if !reflect.DeepEqual(reg.copies, want) {
 		t.Errorf("copies = %v; want %v", reg.copies, want)
 	}
@@ -253,59 +330,120 @@ func TestRunLatestTagIsAlwaysRefreshed(t *testing.T) {
 	}
 }
 
-// TestRunDryRun verifies dry-run still inspects the destination (which
-// checks the credentials) but copies nothing.
+// TestRunLatestFollowsHighestVersion verifies that with several versions of
+// the same image, only the highest moves "latest", whatever the order.
+func TestRunLatestFollowsHighestVersion(t *testing.T) {
+	reg := &fakeRegistry{}
+	reg.install(t)
+	newer := golang
+	newer.Tag = "1.28"
+
+	if _, err := run(context.Background(), []config.ImageEntry{newer, golang}, false); err != nil {
+		t.Fatalf("Run() error: %v", err)
+	}
+
+	want := []string{
+		"docker://docker.io/library/golang@sha256:1.28 -> docker://registry/golang:latest",
+		"docker://docker.io/library/golang@sha256:1.28 -> docker://registry/golang:1.28",
+		"docker://docker.io/library/golang@sha256:1.27 -> docker://registry/golang:1.27",
+	}
+	if !reflect.DeepEqual(reg.copies, want) {
+		t.Errorf("copies = %v; want %v", reg.copies, want)
+	}
+}
+
+// TestLatestOwners covers the rules deciding which entry moves "latest".
+func TestLatestOwners(t *testing.T) {
+	entry := func(destination, tag string) config.ImageEntry {
+		return config.ImageEntry{Destination: destination, Tag: tag}
+	}
+	tests := []struct {
+		name   string
+		images []config.ImageEntry
+		want   map[int]bool
+	}{
+		{
+			name:   "single entry per destination",
+			images: []config.ImageEntry{entry("r/a", "bookworm"), entry("r/b", "3.22")},
+			want:   map[int]bool{0: true, 1: true},
+		},
+		{
+			name:   "highest version wins",
+			images: []config.ImageEntry{entry("r/a", "1.9.2"), entry("r/a", "1.10.0"), entry("r/a", "v1.2")},
+			want:   map[int]bool{1: true},
+		},
+		{
+			name:   "non-version tag leaves latest alone",
+			images: []config.ImageEntry{entry("r/a", "1.27"), entry("r/a", "bookworm")},
+			want:   map[int]bool{},
+		},
+		{
+			name:   "an entry tagged latest owns it",
+			images: []config.ImageEntry{entry("r/a", "1.27"), entry("r/a", "latest")},
+			want:   map[int]bool{},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := latestOwners(tt.images); !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("latestOwners() = %v; want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestRunDryRun verifies dry-run still inspects the source and destination
+// (which checks the credentials) but scans and copies nothing.
 func TestRunDryRun(t *testing.T) {
 	reg := &fakeRegistry{}
 	reg.install(t)
 
-	summary, err := Run(context.Background(), zap.NewNop(), []config.ImageEntry{golang}, "user:pass", true)
+	summary, err := run(context.Background(), []config.ImageEntry{golang}, true)
 	if err != nil {
 		t.Fatalf("Run() error: %v", err)
 	}
 
-	if len(reg.copies) != 0 {
-		t.Errorf("dry-run copied %v", reg.copies)
+	if len(reg.copies)+len(reg.scanned) != 0 {
+		t.Errorf("dry-run copied %v, scanned %v", reg.copies, reg.scanned)
 	}
 	if !slices.Equal(reg.inspected, []string{"docker://registry/golang:1.27"}) {
 		t.Errorf("inspected = %v; want the explicit destination tag", reg.inspected)
 	}
-	if want := (Summary{Total: 1, Mirrored: 1}); summary != want {
+	if want := (Summary{Total: 1, Mirrored: 1}); !reflect.DeepEqual(summary, want) {
 		t.Errorf("summary = %+v; want %+v", summary, want)
 	}
 }
 
-// TestRunErrors verifies inspect and copy failures stop the run, and that a
-// failed copy never reaches the explicit tag (so the next run retries it).
+// TestRunErrors verifies registry and scanner failures stop the run, and
+// that a failed copy never reaches the explicit tag (so the next run
+// retries it).
 func TestRunErrors(t *testing.T) {
-	t.Run("inspect failure", func(t *testing.T) {
-		reg := &fakeRegistry{inspectErr: errors.New("unauthorized")}
-		reg.install(t)
+	tests := []struct {
+		name    string
+		reg     *fakeRegistry
+		wantErr string
+	}{
+		{"inspect failure", &fakeRegistry{inspectErr: errors.New("unauthorized")}, "failed checking image existence"},
+		{"digest failure", &fakeRegistry{digestErr: errors.New("unreachable")}, "failed resolving digest"},
+		{"scan failure", &fakeRegistry{scanErr: errors.New("trivy crashed")}, "vulnerability scan failed"},
+		{"copy failure", &fakeRegistry{copyErr: errors.New("boom")}, "skopeo copy failed for registry/golang:latest"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.reg.install(t)
 
-		_, err := Run(context.Background(), zap.NewNop(), []config.ImageEntry{golang}, "user:pass", false)
-		if err == nil || !strings.Contains(err.Error(), "failed checking image existence") {
-			t.Fatalf("Run() error = %v; want an inspect error", err)
-		}
-		if len(reg.copies) != 0 {
-			t.Errorf("copies = %v; want none after an inspect failure", reg.copies)
-		}
-	})
-
-	t.Run("copy failure", func(t *testing.T) {
-		reg := &fakeRegistry{copyErr: errors.New("boom")}
-		reg.install(t)
-
-		summary, err := Run(context.Background(), zap.NewNop(), []config.ImageEntry{golang, alpine}, "user:pass", false)
-		if err == nil || !strings.Contains(err.Error(), "skopeo copy failed for registry/golang:latest") {
-			t.Fatalf("Run() error = %v; want a copy error", err)
-		}
-		if len(reg.copies) != 1 {
-			t.Errorf("copies = %v; want the run to stop at the first failure", reg.copies)
-		}
-		if summary.Mirrored != 0 {
-			t.Errorf("summary = %+v; want nothing mirrored", summary)
-		}
-	})
+			summary, err := run(context.Background(), []config.ImageEntry{golang, alpine}, false)
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("Run() error = %v; want containing %q", err, tt.wantErr)
+			}
+			if len(tt.reg.copies) > 1 {
+				t.Errorf("copies = %v; want the run to stop at the first failure", tt.reg.copies)
+			}
+			if summary.Mirrored != 0 {
+				t.Errorf("summary = %+v; want nothing mirrored", summary)
+			}
+		})
+	}
 }
 
 // TestRunCancelled verifies a cancelled context stops the run before any
@@ -316,7 +454,7 @@ func TestRunCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_, err := Run(ctx, zap.NewNop(), []config.ImageEntry{golang}, "user:pass", false)
+	_, err := run(ctx, []config.ImageEntry{golang}, false)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("Run() error = %v; want context.Canceled", err)
 	}
@@ -339,7 +477,7 @@ func TestRunCancelledBetweenCopies(t *testing.T) {
 		return nil
 	}
 
-	_, err := Run(ctx, zap.NewNop(), []config.ImageEntry{golang}, "user:pass", false)
+	_, err := run(ctx, []config.ImageEntry{golang}, false)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("Run() error = %v; want context.Canceled", err)
 	}
@@ -355,6 +493,9 @@ func TestHelperProcess(t *testing.T) {
 		return
 	}
 
+	if stdout := os.Getenv("SIMULATED_STDOUT"); stdout != "" {
+		_, _ = fmt.Fprintln(os.Stdout, stdout)
+	}
 	if stderr := os.Getenv("SIMULATED_STDERR"); stderr != "" {
 		_, _ = fmt.Fprintln(os.Stderr, stderr)
 	}
