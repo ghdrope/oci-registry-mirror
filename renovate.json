@@ -1,34 +1,9 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
-    "config:recommended"
+    "github>ghdrope/templates-ci//renovate/go"
   ],
   "baseBranchPatterns": [
     "development"
-  ],
-  "useBaseBranchConfig": "merge",
-  "reviewers": ["ghdrope"],
-  "labels": ["renovate"],
-  "packageRules": [
-    {
-      "reviewers": ["ghdrope"],
-      "matchPackageNames": [
-        "*"
-      ]
-    },
-    {
-      "matchFileNames": [
-        ".github/workflows/**"
-      ],
-      "groupName": "GitHub Workflows",
-      "commitMessageTopic": "GitHub Workflows"
-    },
-    {
-      "matchFileNames": [
-        "go.**"
-      ],
-      "groupName": "Go Packages",
-      "commitMessageTopic": "Go Packages"
-    }
   ]
 }
