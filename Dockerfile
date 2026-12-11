@@ -43,7 +43,7 @@ ENV VERSION=${VERSION}
 # registry supports; Cosign 3 uses the OCI 1.1 referrers API by default,
 # which some registries (e.g. Harbor before 2.8) don't implement.
 # renovate: datasource=github-releases depName=sigstore/cosign
-ARG COSIGN_VERSION="v2.2.4"
+ARG COSIGN_VERSION="v2.6.6"
 
 # upgrade picks up Debian security fixes released after the base image was built
 # Project requirements: skopeo (mirror), trivy (scan) and cosign (sign). curl
