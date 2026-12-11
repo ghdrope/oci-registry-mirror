@@ -41,7 +41,14 @@ func runMirror(ctx context.Context, configPath string, dryRun bool) error {
 	}
 	defer removeAuthFile()
 
-	summary, err := mirror.Run(ctx, logger, cfg.Images, mirror.Options{AuthFile: authFile, DryRun: dryRun})
+	// Signing is enabled by the private key (see mirror.CosignKeyRef).
+	var signer *mirror.Signer
+	if privateKey := mirror.CosignKeyRef("COSIGN_PRIVATE_KEY"); privateKey != "" {
+		signer = &mirror.Signer{PrivateKey: privateKey, PublicKey: mirror.CosignKeyRef("COSIGN_PUBLIC_KEY")}
+		logger.Info("Cosign signing enabled", zap.Bool("verify", signer.PublicKey != ""))
+	}
+
+	summary, err := mirror.Run(ctx, logger, cfg.Images, mirror.Options{AuthFile: authFile, DryRun: dryRun, Signer: signer})
 
 	// In dry-run mode "mirrored" counts the images that would be copied.
 	logger.Info("Mirror process completed",
@@ -49,6 +56,7 @@ func runMirror(ctx context.Context, configPath string, dryRun bool) error {
 		zap.Int("total", summary.Total),
 		zap.Int("skipped", summary.Skipped),
 		zap.Int("mirrored", summary.Mirrored),
+		zap.Int("signed", summary.Signed),
 		zap.Int("blocked", len(summary.Blocked)),
 	)
 

@@ -201,7 +201,9 @@ type fakeRegistry struct {
 	digestErr  error
 	scanErr    error
 	copyErr    error
+	signErr    error
 	copies     []string
+	signed     []string
 	inspected  []string
 	scanned    []string
 }
@@ -211,7 +213,11 @@ const authFile = "/tmp/auth.json"
 func (f *fakeRegistry) install(t *testing.T) {
 	t.Helper()
 	oldExists, oldDigest, oldCopy, oldScan := imageExists, sourceDigest, copyImage, scanImage
-	t.Cleanup(func() { imageExists, sourceDigest, copyImage, scanImage = oldExists, oldDigest, oldCopy, oldScan })
+	oldDestinationDigest, oldSign := destinationDigest, signImage
+	t.Cleanup(func() {
+		imageExists, sourceDigest, copyImage, scanImage = oldExists, oldDigest, oldCopy, oldScan
+		destinationDigest, signImage = oldDestinationDigest, oldSign
+	})
 
 	imageExists = func(_ context.Context, image, auth string) (bool, error) {
 		if auth != authFile {
@@ -235,6 +241,18 @@ func (f *fakeRegistry) install(t *testing.T) {
 		}
 		f.copies = append(f.copies, source+" -> "+destination)
 		return f.copyErr
+	}
+	// Every destination resolves to "sha256:<tag>" too.
+	destinationDigest = func(_ context.Context, image, _ string) (string, error) {
+		_, tag, _ := strings.Cut(strings.TrimPrefix(image, "docker://registry/"), ":")
+		return "sha256:" + tag, nil
+	}
+	signImage = func(_ context.Context, image, auth string, signer Signer) error {
+		if auth != authFile || signer.PrivateKey != "env://KEY" {
+			t.Errorf("signImage auth file = %q, signer = %+v", auth, signer)
+		}
+		f.signed = append(f.signed, image)
+		return f.signErr
 	}
 }
 
@@ -390,6 +408,51 @@ func TestLatestOwners(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestRunSignsImages verifies, with a Signer, that copied images are signed
+// by digest, that images already present are signed when they have no
+// signature yet, and that signed images are not signed again.
+func TestRunSignsImages(t *testing.T) {
+	debian := config.ImageEntry{Name: "debian", Source: "docker.io/library/debian", Destination: "registry/debian", Tag: "bookworm"}
+	reg := &fakeRegistry{existing: map[string]bool{
+		"docker://registry/alpine:3.22":                true,
+		"docker://registry/debian:bookworm":            true,
+		"docker://registry/debian:sha256-bookworm.sig": true,
+	}}
+	reg.install(t)
+	signer := &Signer{PrivateKey: "env://KEY"}
+
+	summary, err := Run(context.Background(), zap.NewNop(), []config.ImageEntry{golang, alpine, debian}, Options{AuthFile: authFile, Signer: signer})
+	if err != nil {
+		t.Fatalf("Run() error: %v", err)
+	}
+
+	if want := []string{"registry/golang@sha256:1.27", "registry/alpine@sha256:3.22"}; !reflect.DeepEqual(reg.signed, want) {
+		t.Errorf("signed = %v; want %v", reg.signed, want)
+	}
+	if want := (Summary{Total: 3, Skipped: 2, Mirrored: 1, Signed: 2}); !reflect.DeepEqual(summary, want) {
+		t.Errorf("summary = %+v; want %+v", summary, want)
+	}
+
+	t.Run("dry-run signs nothing", func(t *testing.T) {
+		reg.signed = nil
+		summary, err := Run(context.Background(), zap.NewNop(), []config.ImageEntry{alpine}, Options{AuthFile: authFile, Signer: signer, DryRun: true})
+		if err != nil {
+			t.Fatalf("Run() error: %v", err)
+		}
+		if len(reg.signed) != 0 || summary.Signed != 1 {
+			t.Errorf("signed = %v, summary = %+v; want nothing signed, 1 counted", reg.signed, summary)
+		}
+	})
+
+	t.Run("signing failure stops the run", func(t *testing.T) {
+		reg.signErr = errors.New("bad password")
+		_, err := Run(context.Background(), zap.NewNop(), []config.ImageEntry{alpine}, Options{AuthFile: authFile, Signer: signer})
+		if err == nil || !strings.Contains(err.Error(), "signing registry/alpine@sha256:3.22 failed") {
+			t.Fatalf("Run() error = %v; want a signing error", err)
+		}
+	})
 }
 
 // TestRunDryRun verifies dry-run still inspects the source and destination
