@@ -92,7 +92,12 @@ func SourceDigest(ctx context.Context, image string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("sha256:%x", sha256.Sum256(manifest)), nil
+	return manifestDigest(manifest), nil
+}
+
+// manifestDigest returns the digest of a raw manifest, as registries compute it.
+func manifestDigest(manifest []byte) string {
+	return fmt.Sprintf("sha256:%x", sha256.Sum256(manifest))
 }
 
 // CopyImage replicates an OCI image from source public registry to target
@@ -113,18 +118,23 @@ func CopyImage(ctx context.Context, source, destination, authFile string) error 
 // The registry and scanner calls used by Run. They are variables so tests
 // can replace them.
 var (
-	imageExists  = ImageExists
-	sourceDigest = SourceDigest
-	copyImage    = CopyImage
-	scanImage    = securityscanner.CheckVulnerabilities
+	imageExists       = ImageExists
+	sourceDigest      = SourceDigest
+	destinationDigest = DestinationDigest
+	copyImage         = CopyImage
+	signImage         = SignImage
+	scanImage         = securityscanner.CheckVulnerabilities
 )
 
 // Options configures Run.
 type Options struct {
 	// AuthFile holds the destination registry credentials (see WriteAuthFile).
 	AuthFile string
-	// DryRun checks the source and destination but copies and scans nothing.
+	// DryRun checks the source and destination but copies, scans and signs
+	// nothing.
 	DryRun bool
+	// Signer, when set, signs every image at its destination with Cosign.
+	Signer *Signer
 }
 
 // Summary counts the images handled by Run.
@@ -132,6 +142,7 @@ type Summary struct {
 	Total    int      // images in the configuration
 	Skipped  int      // already present at the destination
 	Mirrored int      // copied (or that would be copied, in dry-run mode)
+	Signed   int      // signed (or that would be signed, in dry-run mode), with a Signer
 	Blocked  []string // not copied: HIGH or CRITICAL vulnerabilities, without ignore-severities
 }
 
@@ -148,8 +159,12 @@ type Summary struct {
 // copies the image again next time. Images tagged "latest" are never
 // skipped, since that tag moves and must be refreshed.
 //
+// With a Signer, each image is signed at its destination once copied. Images
+// already at the destination are signed too when they have no signature yet,
+// so the images copied before signing was enabled are signed on the next run.
+//
 // In dry-run mode the source and destination are still inspected (which
-// checks the credentials), but nothing is scanned or copied.
+// checks the credentials), but nothing is scanned, copied or signed.
 func Run(ctx context.Context, logger *zap.Logger, images []config.ImageEntry, opts Options) (Summary, error) {
 	var summary Summary
 	owners := latestOwners(images)
@@ -175,6 +190,9 @@ func Run(ctx context.Context, logger *zap.Logger, images []config.ImageEntry, op
 			}
 
 			if exists {
+				if err := ensureSigned(ctx, logger, entry.Destination, explicitVersionImage, opts, &summary); err != nil {
+					return summary, err
+				}
 				logger.Info("Explicit version already exists, skipping",
 					zap.String("destination", entry.Destination),
 					zap.String("tag", entry.Tag),
@@ -207,12 +225,13 @@ func Run(ctx context.Context, logger *zap.Logger, images []config.ImageEntry, op
 
 		sourceImage := "docker://" + pinnedSource
 
+		destinationImage := ""
 		for _, destinationTag := range destinationTags(entry.Tag, owners[i]) {
 			if err := ctx.Err(); err != nil {
 				return summary, fmt.Errorf("mirror execution cancelled: %w", err)
 			}
 
-			destinationImage := fmt.Sprintf("docker://%s:%s", entry.Destination, destinationTag)
+			destinationImage = fmt.Sprintf("docker://%s:%s", entry.Destination, destinationTag)
 
 			if opts.DryRun {
 				logger.Info("[DRY-RUN] Image would be mirrored",
@@ -237,6 +256,12 @@ func Run(ctx context.Context, logger *zap.Logger, images []config.ImageEntry, op
 			)
 		}
 
+		if !opts.DryRun {
+			if err := ensureSigned(ctx, logger, entry.Destination, destinationImage, opts, &summary); err != nil {
+				return summary, err
+			}
+		}
+
 		summary.Mirrored++
 	}
 
@@ -249,6 +274,41 @@ func Run(ctx context.Context, logger *zap.Logger, images []config.ImageEntry, op
 	}
 
 	return summary, nil
+}
+
+// ensureSigned signs image (docker://repository:tag) with opts.Signer, unless
+// its digest is already signed. It does nothing without a Signer.
+func ensureSigned(ctx context.Context, logger *zap.Logger, repository, image string, opts Options, summary *Summary) error {
+	if opts.Signer == nil {
+		return nil
+	}
+
+	digest, err := destinationDigest(ctx, image, opts.AuthFile)
+	if err != nil {
+		return fmt.Errorf("failed resolving digest of %s: %w", image, err)
+	}
+
+	signature := fmt.Sprintf("docker://%s:%s", repository, signatureTag(digest))
+	signed, err := imageExists(ctx, signature, opts.AuthFile)
+	if err != nil {
+		return fmt.Errorf("failed checking signature %s: %w", signature, err)
+	}
+	if signed {
+		return nil
+	}
+
+	reference := repository + "@" + digest
+	summary.Signed++
+	if opts.DryRun {
+		logger.Info("[DRY-RUN] Image would be signed", zap.String("image", reference))
+		return nil
+	}
+
+	logger.Info("Signing image", zap.String("image", reference))
+	if err := signImage(ctx, reference, opts.AuthFile, *opts.Signer); err != nil {
+		return fmt.Errorf("signing %s failed: %w", reference, err)
+	}
+	return nil
 }
 
 // destinationTags returns the tags an image is copied to: "latest" first
