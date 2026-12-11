@@ -5,5 +5,26 @@
   ],
   "baseBranchPatterns": [
     "development"
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Update the tools pinned in the Dockerfile (ARG after a `# renovate: datasource=<datasource> depName=<name>` comment)",
+      "managerFilePatterns": [
+        "/(^|/)Dockerfile$/"
+      ],
+      "matchStrings": [
+        "#\\s*renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s*\\nARG [A-Z_]+=\"?(?<currentValue>[^\"\\s]+)\"?"
+      ]
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Cosign 3 stores signatures with the OCI 1.1 referrers API, which some registries don't support (see the Dockerfile)",
+      "matchPackageNames": [
+        "sigstore/cosign"
+      ],
+      "allowedVersions": "<3"
+    }
   ]
 }

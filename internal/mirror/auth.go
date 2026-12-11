@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/ghdrope/oci-registry-mirror/internal/config"
@@ -16,7 +17,9 @@ import (
 //
 // skopeo reads the credentials from this file (--authfile) instead of the
 // command line (--creds), where any process on the same machine could read
-// them with ps. The file is created with mode 0600.
+// them with ps. The file is named config.json, in a private temporary
+// directory, so Cosign can read it too (DOCKER_CONFIG=<directory>). The
+// directory is created with mode 0700 and the file with mode 0600.
 //
 // The same credentials are written for every destination registry in images.
 func WriteAuthFile(username, password string, images []config.ImageEntry) (string, func(), error) {
@@ -35,13 +38,19 @@ func WriteAuthFile(username, password string, images []config.ImageEntry) (strin
 		return "", nil, fmt.Errorf("encoding auth file: %w", err)
 	}
 
-	// os.CreateTemp creates the file with mode 0600.
-	file, err := os.CreateTemp("", "oci-registry-mirror-auth-*.json")
+	// os.MkdirTemp creates the directory with mode 0700.
+	dir, err := os.MkdirTemp("", "oci-registry-mirror-auth-")
 	if err != nil {
+		return "", nil, fmt.Errorf("creating auth directory: %w", err)
+	}
+	cleanup := func() { _ = os.RemoveAll(dir) }
+
+	path := filepath.Join(dir, "config.json")
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		cleanup()
 		return "", nil, fmt.Errorf("creating auth file: %w", err)
 	}
-	path := file.Name()
-	cleanup := func() { _ = os.Remove(path) }
 
 	if _, err := file.Write(data); err != nil {
 		_ = file.Close()
